@@ -1,0 +1,777 @@
+/* Drummer's Cheat Sheet Builder
+ * Keyboard-driven, real-time song-structure capture with embedded rhythm notation.
+ */
+'use strict';
+
+/* ------------------------------------------------------------------ *
+ * Section type definitions (shortcut key -> type)
+ * ------------------------------------------------------------------ */
+const SECTION_DEFS = {
+  i: { type: 'intro',  base: 'Intro',  color: 'var(--intro)'  },
+  v: { type: 'verse',  base: 'Verse',  color: 'var(--verse)'  },
+  c: { type: 'chorus', base: 'Chorus', color: 'var(--chorus)' },
+  b: { type: 'bridge', base: 'Bridge', color: 'var(--bridge)' },
+  o: { type: 'outro',  base: 'Outro',  color: 'var(--outro)'  },
+  z: { type: 'custom', base: 'Section', color: 'var(--custom)' },
+};
+const TYPE_COLOR = Object.fromEntries(
+  Object.values(SECTION_DEFS).map(d => [d.type, d.color])
+);
+
+/* ------------------------------------------------------------------ *
+ * State
+ * ------------------------------------------------------------------ */
+const STORAGE_KEY = 'drummer-cheat-sheet-v1';
+
+let song = blankSong();
+let currentId = null;        // currently selected section
+let measureBuffer = '';      // digits typed for the current section's measure count
+let focusNotesId = null;     // section whose notes textarea should be focused after render
+let focusNameId = null;      // section whose name input should be focused after render
+
+function blankSong() {
+  return { title: '', artist: '', tempo: '', timeSig: '4/4', sections: [] };
+}
+
+function uid() {
+  return 'sec_' + Math.random().toString(36).slice(2, 9);
+}
+
+/* ------------------------------------------------------------------ *
+ * Naming / numbering
+ * ------------------------------------------------------------------ */
+function nameForNewSection(type) {
+  const sameType = song.sections.filter(s => s.type === type);
+
+  if (type === 'intro') {
+    if (sameType.length === 0) return 'Intro';
+    if (sameType.length === 1) return 'Re-Intro';
+    return 'Re-Intro ' + sameType.length; // 3rd intro -> "Re-Intro 2"
+  }
+  if (type === 'outro') {
+    return sameType.length === 0 ? 'Outro' : 'Outro ' + (sameType.length + 1);
+  }
+  if (type === 'custom') {
+    return 'Section';
+  }
+  // verse / chorus / bridge -> numbered by the next available number
+  const base = SECTION_DEFS[Object.keys(SECTION_DEFS).find(k => SECTION_DEFS[k].type === type)].base;
+  let max = 0;
+  for (const s of sameType) {
+    const m = /(\d+)\s*$/.exec(s.name);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return base + ' ' + (max + 1);
+}
+
+/* ------------------------------------------------------------------ *
+ * Mutations
+ * ------------------------------------------------------------------ */
+function addSection(type) {
+  const sec = {
+    id: uid(),
+    type,
+    name: nameForNewSection(type),
+    measures: '',
+    notes: '',
+    notesOpen: false,
+    rhythm: null, // created on demand: { sub, beats, steps:[], cursor }
+  };
+  song.sections.push(sec);
+  currentId = sec.id;
+  measureBuffer = '';
+  if (type === 'custom') focusNameId = sec.id; // jump straight to naming
+  render();
+  save();
+}
+
+function currentSection() {
+  return song.sections.find(s => s.id === currentId) || null;
+}
+
+function appendMeasureDigit(d) {
+  const sec = currentSection();
+  if (!sec) return;
+  if (measureBuffer.length >= 3) return; // sane cap
+  measureBuffer += d;
+  sec.measures = parseInt(measureBuffer, 10);
+  render();
+  save();
+}
+
+function backspaceMeasure() {
+  const sec = currentSection();
+  if (!sec) return;
+  measureBuffer = measureBuffer.slice(0, -1);
+  sec.measures = measureBuffer ? parseInt(measureBuffer, 10) : '';
+  render();
+  save();
+}
+
+function openNotes() {
+  const sec = currentSection();
+  if (!sec) return;
+  sec.notesOpen = true;
+  focusNotesId = sec.id;
+  render();
+}
+
+function toggleRhythm() {
+  const sec = currentSection();
+  if (!sec) return;
+  if (sec.rhythm) {
+    sec.rhythm = null;
+  } else {
+    sec.rhythm = newRhythm();
+  }
+  render();
+  save();
+}
+
+function newRhythm() {
+  const beats = beatsFromTimeSig();
+  const sub = subFromTimeSig();
+  return { sub, beats, steps: new Array(beats * sub).fill(false), cursor: 0 };
+}
+
+function beatsFromTimeSig() {
+  const top = parseInt(song.timeSig.split('/')[0], 10) || 4;
+  // for x/8 meters, group into dotted-quarter beats where it divides evenly
+  if (song.timeSig === '6/8') return 2;
+  if (song.timeSig === '7/8') return 7; // keep as eighth pulses
+  return top;
+}
+function subFromTimeSig() {
+  if (song.timeSig === '6/8') return 3; // 3 eighths per dotted-quarter beat
+  if (song.timeSig === '7/8') return 1; // each step is an eighth
+  return 4; // 16th-note grid
+}
+
+function deleteSection(id) {
+  const idx = song.sections.findIndex(s => s.id === id);
+  if (idx === -1) return;
+  song.sections.splice(idx, 1);
+  if (currentId === id) {
+    const next = song.sections[idx] || song.sections[idx - 1];
+    currentId = next ? next.id : null;
+    measureBuffer = '';
+  }
+  render();
+  save();
+}
+
+function selectRelative(delta) {
+  if (song.sections.length === 0) return;
+  let idx = song.sections.findIndex(s => s.id === currentId);
+  if (idx === -1) idx = delta > 0 ? -1 : 0;
+  idx = Math.min(song.sections.length - 1, Math.max(0, idx + delta));
+  currentId = song.sections[idx].id;
+  measureBuffer = '';
+  render();
+}
+
+function finishSection(shift) {
+  // Tab: "done with this section, ready for the next one."
+  measureBuffer = '';
+  if (shift) {
+    selectRelative(-1);
+  } else {
+    // stay on the last section; the next shortcut appends a new one.
+    flashStatus('Section finished — press a shortcut for the next one');
+    render();
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Global keyboard handling
+ * ------------------------------------------------------------------ */
+window.addEventListener('keydown', (e) => {
+  const el = document.activeElement;
+  const inField = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+
+  // --- typing inside a text field ---
+  if (inField) {
+    if (e.key === 'Escape') { e.preventDefault(); el.blur(); }
+    else if (e.key === 'Tab' && el.classList.contains('notes')) { e.preventDefault(); el.blur(); }
+    else if (e.key === 'Enter' && el.classList.contains('name-input')) { e.preventDefault(); el.blur(); }
+    return;
+  }
+
+  // --- rhythm grid focused: local editing keys ---
+  if (el && el.classList && el.classList.contains('rhythm')) {
+    if (handleRhythmKey(el, e)) return;
+  }
+
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+  const k = e.key.toLowerCase();
+
+  if (SECTION_DEFS[k]) { e.preventDefault(); addSection(SECTION_DEFS[k].type); return; }
+  if (/^[0-9]$/.test(e.key)) { e.preventDefault(); appendMeasureDigit(e.key); return; }
+  if (k === 'n') { e.preventDefault(); openNotes(); return; }
+  if (k === 'r') { e.preventDefault(); toggleRhythm(); return; }
+  if (e.key === 'Tab') { e.preventDefault(); finishSection(e.shiftKey); return; }
+  if (e.key === 'Backspace') { e.preventDefault(); backspaceMeasure(); return; }
+  if (e.key === 'ArrowUp') { e.preventDefault(); selectRelative(-1); return; }
+  if (e.key === 'ArrowDown') { e.preventDefault(); selectRelative(1); return; }
+  if (e.key === 'Delete') { e.preventDefault(); if (currentId) deleteSection(currentId); return; }
+  if (e.key === '?') { e.preventDefault(); toggleHelp(); return; }
+});
+
+function handleRhythmKey(gridEl, e) {
+  const id = gridEl.dataset.sectionId;
+  const sec = song.sections.find(s => s.id === id);
+  if (!sec || !sec.rhythm) return false;
+  const r = sec.rhythm;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); r.cursor = Math.max(0, r.cursor - 1); renderRhythmInPlace(sec); return true; }
+  if (e.key === 'ArrowRight') { e.preventDefault(); r.cursor = Math.min(r.steps.length - 1, r.cursor + 1); renderRhythmInPlace(sec); return true; }
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault();
+    r.steps[r.cursor] = !r.steps[r.cursor];
+    if (e.key === 'Enter') r.cursor = Math.min(r.steps.length - 1, r.cursor + 1);
+    renderRhythmInPlace(sec); save(); return true;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); gridEl.blur(); return true; }
+  return false;
+}
+
+/* ------------------------------------------------------------------ *
+ * Rendering
+ * ------------------------------------------------------------------ */
+const sheetEl = document.getElementById('sheet');
+const emptyEl = document.getElementById('empty-state');
+
+function render() {
+  sheetEl.innerHTML = '';
+  emptyEl.hidden = song.sections.length > 0;
+
+  song.sections.forEach((sec, i) => {
+    sheetEl.appendChild(renderCard(sec, i));
+  });
+
+  // restore focus requests
+  if (focusNotesId) {
+    const ta = sheetEl.querySelector(`textarea[data-section-id="${focusNotesId}"]`);
+    if (ta) { ta.focus(); }
+    focusNotesId = null;
+  }
+  if (focusNameId) {
+    const inp = sheetEl.querySelector(`input.name-input[data-section-id="${focusNameId}"]`);
+    if (inp) { inp.focus(); inp.select(); }
+    focusNameId = null;
+  }
+
+  // keep current card in view
+  const cur = sheetEl.querySelector('.card.current');
+  if (cur) cur.scrollIntoView({ block: 'nearest' });
+
+  renderStatus();
+  syncMeta();
+}
+
+function renderCard(sec, index) {
+  const card = document.createElement('div');
+  card.className = 'card' + (sec.id === currentId ? ' current' : '');
+  card.style.setProperty('--type-color', TYPE_COLOR[sec.type] || 'var(--border)');
+  card.dataset.sectionId = sec.id;
+  card.addEventListener('mousedown', (ev) => {
+    // selecting a card by clicking it (but let inner controls do their thing)
+    if (ev.target === card || ev.target.classList.contains('card-head')) {
+      currentId = sec.id; measureBuffer = ''; render();
+    }
+  });
+
+  /* --- head row --- */
+  const head = document.createElement('div');
+  head.className = 'card-head';
+
+  const idx = document.createElement('span');
+  idx.className = 'section-index';
+  idx.textContent = (index + 1) + '.';
+  head.appendChild(idx);
+
+  const name = document.createElement('input');
+  name.className = 'name-input';
+  name.value = sec.name;
+  name.dataset.sectionId = sec.id;
+  name.spellcheck = false;
+  name.addEventListener('focus', () => { currentId = sec.id; });
+  name.addEventListener('input', () => { sec.name = name.value; save(); });
+  name.addEventListener('blur', () => { renderStatus(); });
+  head.appendChild(name);
+
+  const measures = document.createElement('div');
+  measures.className = 'measures';
+  measures.title = 'Length in measures — type a number';
+  const num = document.createElement('span');
+  num.className = 'num';
+  num.textContent = (sec.measures === '' || sec.measures == null) ? '–' : sec.measures;
+  const lbl = document.createElement('span');
+  lbl.className = 'lbl';
+  lbl.textContent = sec.measures === 1 ? 'bar' : 'bars';
+  measures.appendChild(num);
+  measures.appendChild(lbl);
+  measures.addEventListener('mousedown', () => { currentId = sec.id; measureBuffer = ''; render(); });
+  head.appendChild(measures);
+
+  const spacer = document.createElement('div');
+  spacer.className = 'spacer';
+  head.appendChild(spacer);
+
+  head.appendChild(miniBtn('♪ Notes', sec.notesOpen || sec.notes, () => {
+    currentId = sec.id; openNotes();
+  }));
+  head.appendChild(miniBtn('𝄞 Rhythm', !!sec.rhythm, () => {
+    currentId = sec.id; toggleRhythm();
+  }));
+  head.appendChild(miniBtn('✕', false, () => deleteSection(sec.id), 'danger'));
+
+  card.appendChild(head);
+
+  /* --- notes --- */
+  const notes = document.createElement('textarea');
+  notes.className = 'notes' + (sec.notesOpen || sec.notes ? '' : ' hidden');
+  notes.placeholder = 'Notes — fills, dynamics, cues, "watch the kick"…';
+  notes.value = sec.notes;
+  notes.dataset.sectionId = sec.id;
+  notes.rows = 2;
+  notes.addEventListener('focus', () => { currentId = sec.id; });
+  notes.addEventListener('input', () => { sec.notes = notes.value; save(); });
+  card.appendChild(notes);
+
+  /* --- rhythm (at the end of the section, where the notes go) --- */
+  if (sec.rhythm) {
+    card.appendChild(renderRhythm(sec));
+  }
+
+  return card;
+}
+
+function miniBtn(label, active, onClick, extra) {
+  const b = document.createElement('button');
+  b.className = 'mini-btn' + (active ? ' active' : '') + (extra ? ' ' + extra : '');
+  b.textContent = label;
+  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+  return b;
+}
+
+/* ------------------------------------------------------------------ *
+ * Rhythm editor
+ * ------------------------------------------------------------------ */
+function renderRhythm(sec) {
+  const r = sec.rhythm;
+  const wrap = document.createElement('div');
+  wrap.className = 'rhythm';
+  wrap.tabIndex = 0;
+  wrap.dataset.sectionId = sec.id;
+  wrap.addEventListener('focus', () => { currentId = sec.id; renderStatus(); });
+
+  /* toolbar */
+  const tb = document.createElement('div');
+  tb.className = 'rhythm-toolbar';
+
+  tb.appendChild(document.createTextNode('Grid:'));
+  const seg = document.createElement('div');
+  seg.className = 'seg';
+  [['1/8', 2], ['1/16', 4], ['Triplet', 3]].forEach(([lbl, val]) => {
+    const b = document.createElement('button');
+    b.textContent = lbl;
+    if (r.sub === val) b.classList.add('on');
+    b.addEventListener('click', () => setSub(sec, val));
+    seg.appendChild(b);
+  });
+  tb.appendChild(seg);
+
+  const stepper = document.createElement('span');
+  stepper.className = 'stepper';
+  stepper.appendChild(document.createTextNode('Beats:'));
+  const minus = document.createElement('button'); minus.textContent = '–';
+  minus.addEventListener('click', () => setBeats(sec, r.beats - 1));
+  const bnum = document.createElement('span'); bnum.textContent = r.beats; bnum.style.minWidth = '16px'; bnum.style.textAlign = 'center';
+  const plus = document.createElement('button'); plus.textContent = '+';
+  plus.addEventListener('click', () => setBeats(sec, r.beats + 1));
+  stepper.appendChild(minus); stepper.appendChild(bnum); stepper.appendChild(plus);
+  tb.appendChild(stepper);
+
+  const clear = document.createElement('span');
+  clear.className = 'clear';
+  const cb = document.createElement('button'); cb.textContent = 'Clear';
+  cb.addEventListener('click', () => { r.steps.fill(false); renderRhythmInPlace(sec); save(); });
+  clear.appendChild(cb);
+  tb.appendChild(clear);
+
+  wrap.appendChild(tb);
+
+  /* step grid */
+  const gridWrap = document.createElement('div');
+  gridWrap.className = 'grid-wrap';
+  gridWrap.appendChild(renderStepGrid(sec));
+  wrap.appendChild(gridWrap);
+
+  /* notation */
+  const notation = document.createElement('div');
+  notation.className = 'notation';
+  notation.appendChild(renderNotation(r));
+  wrap.appendChild(notation);
+
+  return wrap;
+}
+
+function renderStepGrid(sec) {
+  const r = sec.rhythm;
+  const grid = document.createElement('div');
+  grid.className = 'step-grid';
+
+  for (let beat = 0; beat < r.beats; beat++) {
+    const group = document.createElement('div');
+    group.className = 'beat-group';
+    // visual bar lines every 4 quarter-beats (or every 2 for 6/8 dotted beats)
+    const beatsPerBar = song.timeSig === '6/8' ? 2 : (parseInt(song.timeSig.split('/')[0], 10) || 4);
+    if ((beat + 1) % beatsPerBar === 0 && beat !== r.beats - 1) group.classList.add('barline');
+
+    for (let s = 0; s < r.sub; s++) {
+      const i = beat * r.sub + s;
+      const btn = document.createElement('button');
+      btn.className = 'step' + (r.steps[i] ? ' on' : '') + (s === 0 ? ' downbeat' : '') + (i === r.cursor ? ' cursor' : '');
+      btn.addEventListener('click', () => {
+        r.cursor = i;
+        r.steps[i] = !r.steps[i];
+        renderRhythmInPlace(sec);
+        save();
+      });
+      if (s === 0) {
+        const tick = document.createElement('span');
+        tick.className = 'tick';
+        tick.textContent = beat + 1;
+        btn.appendChild(tick);
+      }
+      group.appendChild(btn);
+    }
+    grid.appendChild(group);
+  }
+  return grid;
+}
+
+function renderRhythmInPlace(sec) {
+  const wrap = sheetEl.querySelector(`.rhythm[data-section-id="${sec.id}"]`);
+  if (!wrap) { render(); return; }
+  const gw = wrap.querySelector('.grid-wrap');
+  gw.innerHTML = '';
+  gw.appendChild(renderStepGrid(sec));
+  const not = wrap.querySelector('.notation');
+  not.innerHTML = '';
+  not.appendChild(renderNotation(sec.rhythm));
+  wrap.focus({ preventScroll: true });
+}
+
+function setSub(sec, sub) {
+  const r = sec.rhythm;
+  r.sub = sub;
+  r.steps = new Array(r.beats * sub).fill(false);
+  r.cursor = 0;
+  renderRhythmInPlace(sec);
+  save();
+}
+function setBeats(sec, beats) {
+  beats = Math.min(16, Math.max(1, beats));
+  const r = sec.rhythm;
+  const next = new Array(beats * r.sub).fill(false);
+  for (let i = 0; i < Math.min(next.length, r.steps.length); i++) next[i] = r.steps[i];
+  r.beats = beats;
+  r.steps = next;
+  r.cursor = Math.min(r.cursor, next.length - 1);
+  // re-render whole card so barlines recompute
+  render();
+  save();
+}
+
+/* ------------------------------------------------------------------ *
+ * Rhythm -> simple single-line notation (SVG)
+ * ------------------------------------------------------------------ */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svg(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+}
+
+// duration in 16th units -> note rendering descriptor
+function noteValue(units) {
+  const map = {
+    16: { filled: false, stem: false, flags: 0, dot: false }, // whole
+    12: { filled: false, stem: true,  flags: 0, dot: true  }, // dotted half
+    8:  { filled: false, stem: true,  flags: 0, dot: false }, // half
+    6:  { filled: true,  stem: true,  flags: 0, dot: true  }, // dotted quarter
+    4:  { filled: true,  stem: true,  flags: 0, dot: false }, // quarter
+    3:  { filled: true,  stem: true,  flags: 1, dot: true  }, // dotted eighth
+    2:  { filled: true,  stem: true,  flags: 1, dot: false }, // eighth
+    1:  { filled: true,  stem: true,  flags: 2, dot: false }, // sixteenth
+  };
+  if (map[units]) return map[units];
+  // fall back to largest value that fits
+  for (const u of [16, 12, 8, 6, 4, 3, 2, 1]) if (units >= u) return map[u];
+  return map[1];
+}
+
+function restGlyphFor(units) {
+  // best-effort unicode rests
+  if (units >= 16) return '𝄻';
+  if (units >= 8) return '𝄼';
+  if (units >= 4) return '𝄽';
+  if (units >= 2) return '𝄾';
+  return '𝄿';
+}
+
+function renderNotation(r) {
+  // Triplet grids: simplified rendering (each step = one triplet eighth)
+  const isTriplet = r.sub === 3;
+  const unitsPerStep = isTriplet ? 1 : (4 / r.sub); // 16th units per step for 8th/16th grids
+
+  const cellW = 26;
+  const leftPad = 14, rightPad = 14;
+  const totalSteps = r.steps.length;
+  const W = leftPad + totalSteps * cellW + rightPad;
+  const H = 78;
+  const lineY = 50;
+  const noteRx = 6, noteRy = 4.5;
+  const stemH = 30;
+
+  const root = svg('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+
+  // staff line
+  root.appendChild(svg('line', { x1: leftPad - 6, y1: lineY, x2: W - rightPad + 6, y2: lineY, stroke: '#222', 'stroke-width': 1.5 }));
+
+  // time signature label
+  const ts = svg('text', { x: 2, y: lineY + 5, 'font-size': 12, fill: '#444', 'font-family': 'serif' });
+  ts.textContent = '';
+  root.appendChild(ts);
+
+  const xOf = (stepIndex) => leftPad + stepIndex * cellW + cellW / 2;
+
+  // collect onsets
+  const onsets = [];
+  for (let i = 0; i < totalSteps; i++) if (r.steps[i]) onsets.push(i);
+
+  if (onsets.length === 0) {
+    // whole-measure rest
+    const t = svg('text', { x: W / 2, y: lineY - 2, 'font-size': 30, fill: '#333', 'text-anchor': 'middle', 'font-family': 'serif' });
+    t.textContent = '𝄻';
+    root.appendChild(t);
+    drawBeatTicks(root, r, leftPad, cellW, lineY, H);
+    return root;
+  }
+
+  // leading rest (before the first onset)
+  if (onsets[0] > 0) {
+    const restUnits = onsets[0] * unitsPerStep;
+    const t = svg('text', { x: xOf(0), y: lineY + 4, 'font-size': 22, fill: '#333', 'text-anchor': 'middle', 'font-family': 'serif' });
+    t.textContent = restGlyphFor(restUnits);
+    root.appendChild(t);
+  }
+
+  // notes: each onset lasts until the next onset (or end)
+  onsets.forEach((onset, k) => {
+    const next = (k + 1 < onsets.length) ? onsets[k + 1] : totalSteps;
+    const durSteps = next - onset;
+    const units = isTriplet ? Math.max(1, durSteps) : durSteps * unitsPerStep;
+    const v = isTriplet ? { filled: true, stem: true, flags: 1, dot: false } : noteValue(units);
+    drawNote(root, xOf(onset), lineY, v, noteRx, noteRy, stemH);
+  });
+
+  // triplet bracket(s)
+  if (isTriplet) {
+    for (let beat = 0; beat < r.beats; beat++) {
+      const startX = xOf(beat * 3) - 8;
+      const endX = xOf(beat * 3 + 2) + 8;
+      const y = lineY - stemH - 8;
+      root.appendChild(svg('line', { x1: startX, y1: y, x2: endX, y2: y, stroke: '#333', 'stroke-width': 1 }));
+      const tnum = svg('text', { x: (startX + endX) / 2, y: y - 2, 'font-size': 10, fill: '#333', 'text-anchor': 'middle', 'font-style': 'italic', 'font-family': 'serif' });
+      tnum.textContent = '3';
+      root.appendChild(tnum);
+    }
+  }
+
+  drawBeatTicks(root, r, leftPad, cellW, lineY, H);
+  return root;
+}
+
+function drawBeatTicks(root, r, leftPad, cellW, lineY, H) {
+  for (let beat = 0; beat < r.beats; beat++) {
+    const x = leftPad + beat * r.sub * cellW + cellW / 2;
+    const t = svg('text', { x, y: H - 4, 'font-size': 9, fill: '#999', 'text-anchor': 'middle', 'font-family': 'monospace' });
+    t.textContent = beat + 1;
+    root.appendChild(t);
+  }
+}
+
+function drawNote(root, x, lineY, v, rx, ry, stemH) {
+  const head = svg('ellipse', {
+    cx: x, cy: lineY, rx, ry,
+    transform: `rotate(-20 ${x} ${lineY})`,
+    fill: v.filled ? '#111' : 'none',
+    stroke: '#111', 'stroke-width': v.filled ? 1 : 1.6,
+  });
+  root.appendChild(head);
+
+  if (v.dot) {
+    root.appendChild(svg('circle', { cx: x + rx + 4, cy: lineY + 2, r: 1.6, fill: '#111' }));
+  }
+
+  if (v.stem) {
+    const stemX = x + rx - 0.5;
+    const topY = lineY - stemH;
+    root.appendChild(svg('line', { x1: stemX, y1: lineY - 1, x2: stemX, y2: topY, stroke: '#111', 'stroke-width': 1.4 }));
+    for (let f = 0; f < v.flags; f++) {
+      const fy = topY + f * 7;
+      const path = svg('path', {
+        d: `M ${stemX} ${fy} q 9 4 7 14`,
+        fill: 'none', stroke: '#111', 'stroke-width': 1.6, 'stroke-linecap': 'round',
+      });
+      root.appendChild(path);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Status bar
+ * ------------------------------------------------------------------ */
+const statusMode = document.getElementById('status-mode');
+const statusCurrent = document.getElementById('status-current');
+const statusCount = document.getElementById('status-count');
+let statusTimer = null;
+
+function renderStatus() {
+  const sec = currentSection();
+  statusCurrent.textContent = sec
+    ? `▶ ${sec.name}${sec.measures !== '' && sec.measures != null ? ' · ' + sec.measures + ' bars' : ''}`
+    : '';
+  const n = song.sections.length;
+  const totalBars = song.sections.reduce((a, s) => a + (parseInt(s.measures, 10) || 0), 0);
+  statusCount.textContent = n ? `${n} section${n === 1 ? '' : 's'} · ${totalBars} bars` : '';
+  if (!statusTimer) statusMode.textContent = 'Ready';
+}
+
+function flashStatus(msg) {
+  statusMode.textContent = msg;
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { statusTimer = null; statusMode.textContent = 'Ready'; }, 1600);
+}
+
+/* ------------------------------------------------------------------ *
+ * Song meta wiring
+ * ------------------------------------------------------------------ */
+const titleEl = document.getElementById('song-title');
+const artistEl = document.getElementById('song-artist');
+const tempoEl = document.getElementById('song-tempo');
+const timesigEl = document.getElementById('song-timesig');
+
+titleEl.addEventListener('input', () => { song.title = titleEl.value; save(); });
+artistEl.addEventListener('input', () => { song.artist = artistEl.value; save(); });
+tempoEl.addEventListener('input', () => { song.tempo = tempoEl.value; save(); });
+timesigEl.addEventListener('change', () => { song.timeSig = timesigEl.value; save(); });
+
+function syncMeta() {
+  if (document.activeElement !== titleEl) titleEl.value = song.title || '';
+  if (document.activeElement !== artistEl) artistEl.value = song.artist || '';
+  if (document.activeElement !== tempoEl) tempoEl.value = song.tempo || '';
+  timesigEl.value = song.timeSig || '4/4';
+}
+
+/* ------------------------------------------------------------------ *
+ * Toolbar actions
+ * ------------------------------------------------------------------ */
+document.getElementById('btn-help').addEventListener('click', toggleHelp);
+function toggleHelp() {
+  const h = document.getElementById('help');
+  h.hidden = !h.hidden;
+}
+
+document.getElementById('btn-print').addEventListener('click', () => window.print());
+
+document.getElementById('btn-clear').addEventListener('click', () => {
+  if (song.sections.length && !confirm('Start a new song? This clears the current cheat sheet.')) return;
+  song = blankSong();
+  currentId = null;
+  measureBuffer = '';
+  render();
+  save();
+});
+
+document.getElementById('btn-export').addEventListener('click', () => {
+  const data = JSON.stringify(song, null, 2);
+  const blob = new Blob([data], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safe = (song.title || 'cheat-sheet').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  a.href = url;
+  a.download = safe + '.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+const fileImport = document.getElementById('file-import');
+document.getElementById('btn-import').addEventListener('click', () => fileImport.click());
+fileImport.addEventListener('change', () => {
+  const file = fileImport.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const obj = JSON.parse(reader.result);
+      if (!obj || !Array.isArray(obj.sections)) throw new Error('bad file');
+      song = normalizeSong(obj);
+      currentId = song.sections.length ? song.sections[song.sections.length - 1].id : null;
+      render();
+      save();
+      flashStatus('Imported');
+    } catch (err) {
+      alert('Could not import this file: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  fileImport.value = '';
+});
+
+/* ------------------------------------------------------------------ *
+ * Persistence
+ * ------------------------------------------------------------------ */
+function save() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(song)); } catch (e) { /* ignore */ }
+}
+
+function normalizeSong(obj) {
+  const s = Object.assign(blankSong(), obj);
+  s.sections = (obj.sections || []).map((sec) => ({
+    id: sec.id || uid(),
+    type: sec.type || 'custom',
+    name: sec.name || 'Section',
+    measures: sec.measures === '' || sec.measures == null ? '' : sec.measures,
+    notes: sec.notes || '',
+    notesOpen: !!sec.notes,
+    rhythm: sec.rhythm
+      ? {
+          sub: sec.rhythm.sub || 4,
+          beats: sec.rhythm.beats || 4,
+          steps: Array.isArray(sec.rhythm.steps) ? sec.rhythm.steps.map(Boolean) : [],
+          cursor: sec.rhythm.cursor || 0,
+        }
+      : null,
+  }));
+  return s;
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      song = normalizeSong(JSON.parse(raw));
+      currentId = song.sections.length ? song.sections[song.sections.length - 1].id : null;
+    }
+  } catch (e) { /* ignore */ }
+}
+
+/* ------------------------------------------------------------------ *
+ * Boot
+ * ------------------------------------------------------------------ */
+load();
+render();

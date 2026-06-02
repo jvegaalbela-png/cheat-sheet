@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drummer's Cheat Sheet Builder</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="song-meta">
+      <input id="song-title" class="title-input" placeholder="Song title" autocomplete="off" />
+      <input id="song-artist" class="artist-input" placeholder="Artist" autocomplete="off" />
+      <label class="meta-num">
+        <span>BPM</span>
+        <input id="song-tempo" type="number" min="1" max="400" placeholder="—" />
+      </label>
+      <label class="meta-num">
+        <span>Time</span>
+        <select id="song-timesig">
+          <option>4/4</option>
+          <option>3/4</option>
+          <option>6/8</option>
+          <option>2/4</option>
+          <option>5/4</option>
+          <option>7/8</option>
+        </select>
+      </label>
+    </div>
+    <div class="toolbar">
+      <button id="btn-help" title="Toggle shortcuts (?)">⌨ Shortcuts</button>
+      <button id="btn-print" title="Print / PDF">⎙ Print</button>
+      <button id="btn-export" title="Export JSON">↧ Export</button>
+      <button id="btn-import" title="Import JSON">↥ Import</button>
+      <button id="btn-clear" class="danger" title="Start a new song">✕ New</button>
+      <input id="file-import" type="file" accept="application/json" hidden />
+    </div>
+  </header>
+
+  <section id="help" class="help-panel" hidden>
+    <div class="help-grid">
+      <div><kbd>i</kbd> Intro <span class="dim">(2nd → Re-Intro)</span></div>
+      <div><kbd>v</kbd> Verse <span class="dim">(numbered)</span></div>
+      <div><kbd>c</kbd> Chorus <span class="dim">(numbered)</span></div>
+      <div><kbd>b</kbd> Bridge <span class="dim">(numbered)</span></div>
+      <div><kbd>o</kbd> Outro</div>
+      <div><kbd>z</kbd> Custom section</div>
+      <div><kbd>0</kbd>–<kbd>9</kbd> Length in measures</div>
+      <div><kbd>n</kbd> Edit notes</div>
+      <div><kbd>r</kbd> Toggle rhythm grid</div>
+      <div><kbd>Tab</kbd> Finish section / next</div>
+      <div><kbd>↑</kbd><kbd>↓</kbd> Select section</div>
+      <div><kbd>Del</kbd> Delete selected</div>
+      <div><kbd>Esc</kbd> Exit a text field</div>
+      <div class="dim">In rhythm grid: <kbd>←</kbd><kbd>→</kbd> move, <kbd>Space</kbd> toggle</div>
+    </div>
+  </section>
+
+  <main id="sheet" class="sheet">
+    <!-- section cards injected here -->
+  </main>
+
+  <div id="empty-state" class="empty-state">
+    <h1>🥁 Drummer's Cheat Sheet</h1>
+    <p>Listen to the song and bang out the structure in real time.</p>
+    <p class="hint">Press <kbd>v</kbd> for a verse, <kbd>c</kbd> for a chorus, <kbd>i</kbd> for an intro…</p>
+    <p class="hint">Then type a number for the measures, <kbd>n</kbd> for notes, <kbd>r</kbd> for a rhythm.</p>
+  </div>
+
+  <footer class="statusbar">
+    <span id="status-mode" class="status-mode">Ready</span>
+    <span id="status-current" class="status-current"></span>
+    <span class="status-spacer"></span>
+    <span id="status-count" class="status-count"></span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
