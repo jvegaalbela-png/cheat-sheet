@@ -141,7 +141,7 @@ kbd {
 }
 
 .empty-state {
-  position: fixed;
+  position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
@@ -151,8 +151,10 @@ kbd {
   color: var(--dim);
   pointer-events: none;
   gap: 6px;
+  padding: 24px;
 }
-.empty-state h1 { color: var(--text); font-size: 32px; margin: 0 0 6px; }
+.empty-state[hidden] { display: none; }
+.empty-state h1 { color: var(--text); font-size: 30px; margin: 0 0 6px; letter-spacing: .02em; }
 .empty-state .hint { font-size: 14px; }
 
 /* ---------- Section card ---------- */
@@ -270,7 +272,7 @@ kbd {
 .rhythm-toolbar .clear button { background: transparent; border: 1px solid var(--border); color: var(--dim); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
 .rhythm-toolbar .clear button:hover { color: var(--danger); border-color: var(--danger); }
 
-.grid-wrap { overflow-x: auto; }
+.grid-wrap { overflow-x: auto; padding-bottom: 20px; }
 .step-grid { display: flex; gap: 0; align-items: stretch; }
 .beat-group {
   display: flex;

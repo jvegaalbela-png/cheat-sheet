@@ -318,13 +318,13 @@ function renderCard(sec, index) {
   spacer.className = 'spacer';
   head.appendChild(spacer);
 
-  head.appendChild(miniBtn('♪ Notes', sec.notesOpen || sec.notes, () => {
+  head.appendChild(miniBtn('Notes', sec.notesOpen || sec.notes, () => {
     currentId = sec.id; openNotes();
   }));
-  head.appendChild(miniBtn('𝄞 Rhythm', !!sec.rhythm, () => {
+  head.appendChild(miniBtn('Rhythm', !!sec.rhythm, () => {
     currentId = sec.id; toggleRhythm();
   }));
-  head.appendChild(miniBtn('✕', false, () => deleteSection(sec.id), 'danger'));
+  head.appendChild(miniBtn('Del', false, () => deleteSection(sec.id), 'danger'));
 
   card.appendChild(head);
 
@@ -495,8 +495,18 @@ function svg(tag, attrs) {
   return el;
 }
 
-// duration in 16th units -> note rendering descriptor
-function noteValue(units) {
+/* Notation engine
+ * Works in "ticks". For straight grids the tick is a 16th note (4 ticks/beat);
+ * for triplet grids the tick is an eighth-note triplet (3 ticks/beat).
+ * Notes last until the next onset (the standard way to notate a stream of hits),
+ * and beaming follows convention: beams group within a single beat, with primary
+ * beams for eighths and secondary beams (incl. partial stubs) for sixteenths.
+ */
+
+const INK = '#16181d';
+
+// duration in 16th-note ticks -> note rendering descriptor
+function noteValue(ticks) {
   const map = {
     16: { filled: false, stem: false, flags: 0, dot: false }, // whole
     12: { filled: false, stem: true,  flags: 0, dot: true  }, // dotted half
@@ -507,128 +517,207 @@ function noteValue(units) {
     2:  { filled: true,  stem: true,  flags: 1, dot: false }, // eighth
     1:  { filled: true,  stem: true,  flags: 2, dot: false }, // sixteenth
   };
-  if (map[units]) return map[units];
-  // fall back to largest value that fits
-  for (const u of [16, 12, 8, 6, 4, 3, 2, 1]) if (units >= u) return map[u];
+  if (map[ticks]) return map[ticks];
+  for (const u of [16, 12, 8, 6, 4, 3, 2, 1]) if (ticks >= u) return map[u];
   return map[1];
 }
 
-function restGlyphFor(units) {
-  // best-effort unicode rests
-  if (units >= 16) return '𝄻';
-  if (units >= 8) return '𝄼';
-  if (units >= 4) return '𝄽';
-  if (units >= 2) return '𝄾';
-  return '𝄿';
-}
+// Layout constants shared by the renderers
+const NOTE = {
+  unitW: 17,        // px per tick
+  leftPad: 22,
+  rightPad: 16,
+  H: 96,
+  lineY: 54,        // staff line
+  beamY: 18,        // stem tops / primary beam
+  beamH: 4,         // beam thickness
+  secGap: 7,        // distance to secondary beam
+  rx: 5.6, ry: 4.3, // notehead radii
+};
 
 function renderNotation(r) {
-  // Triplet grids: simplified rendering (each step = one triplet eighth)
   const isTriplet = r.sub === 3;
-  const unitsPerStep = isTriplet ? 1 : (4 / r.sub); // 16th units per step for 8th/16th grids
+  const ticksPerStep = isTriplet ? 1 : (4 / r.sub); // straight: 16th(1) or 8th(2)
+  const ticksPerBeat = isTriplet ? 3 : 4;
+  const totalTicks = r.beats * ticksPerBeat;
 
-  const cellW = 26;
-  const leftPad = 14, rightPad = 14;
-  const totalSteps = r.steps.length;
-  const W = leftPad + totalSteps * cellW + rightPad;
-  const H = 78;
-  const lineY = 50;
-  const noteRx = 6, noteRy = 4.5;
-  const stemH = 30;
+  const N = NOTE;
+  const W = N.leftPad + totalTicks * N.unitW + N.rightPad;
+  const root = svg('svg', { width: W, height: N.H, viewBox: `0 0 ${W} ${N.H}` });
 
-  const root = svg('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+  // staff line + bar lines
+  root.appendChild(svg('line', { x1: N.leftPad - 8, y1: N.lineY, x2: W - N.rightPad + 8, y2: N.lineY, stroke: '#c9ccd2', 'stroke-width': 1.5 }));
+  const beatsPerBar = song.timeSig === '6/8' ? 2 : (parseInt(song.timeSig.split('/')[0], 10) || 4);
+  const xOfTick = (t) => N.leftPad + t * N.unitW + N.unitW / 2;
 
-  // staff line
-  root.appendChild(svg('line', { x1: leftPad - 6, y1: lineY, x2: W - rightPad + 6, y2: lineY, stroke: '#222', 'stroke-width': 1.5 }));
+  // collect onset ticks
+  const onsetTicks = [];
+  for (let i = 0; i < r.steps.length; i++) if (r.steps[i]) onsetTicks.push(i * ticksPerStep);
 
-  // time signature label
-  const ts = svg('text', { x: 2, y: lineY + 5, 'font-size': 12, fill: '#444', 'font-family': 'serif' });
-  ts.textContent = '';
-  root.appendChild(ts);
-
-  const xOf = (stepIndex) => leftPad + stepIndex * cellW + cellW / 2;
-
-  // collect onsets
-  const onsets = [];
-  for (let i = 0; i < totalSteps; i++) if (r.steps[i]) onsets.push(i);
-
-  if (onsets.length === 0) {
-    // whole-measure rest
-    const t = svg('text', { x: W / 2, y: lineY - 2, 'font-size': 30, fill: '#333', 'text-anchor': 'middle', 'font-family': 'serif' });
-    t.textContent = '𝄻';
+  // beat number guides
+  for (let beat = 0; beat < r.beats; beat++) {
+    const x = xOfTick(beat * ticksPerBeat) - N.unitW / 2;
+    const t = svg('text', { x, y: N.H - 5, 'font-size': 9, fill: '#aeb3bd', 'text-anchor': 'middle', 'font-family': 'ui-monospace, monospace' });
+    t.textContent = beat + 1;
     root.appendChild(t);
-    drawBeatTicks(root, r, leftPad, cellW, lineY, H);
+    if (beat > 0 && beat % beatsPerBar === 0) {
+      root.appendChild(svg('line', { x1: x, y1: N.lineY - 26, x2: x, y2: N.lineY + 10, stroke: '#c9ccd2', 'stroke-width': 1.2 }));
+    }
+  }
+
+  if (onsetTicks.length === 0) {
+    drawRest(root, (N.leftPad + W - N.rightPad) / 2, totalTicks >= 8 ? 16 : 4); // whole-ish rest, centered
     return root;
   }
 
-  // leading rest (before the first onset)
-  if (onsets[0] > 0) {
-    const restUnits = onsets[0] * unitsPerStep;
-    const t = svg('text', { x: xOf(0), y: lineY + 4, 'font-size': 22, fill: '#333', 'text-anchor': 'middle', 'font-family': 'serif' });
-    t.textContent = restGlyphFor(restUnits);
-    root.appendChild(t);
-  }
-
-  // notes: each onset lasts until the next onset (or end)
-  onsets.forEach((onset, k) => {
-    const next = (k + 1 < onsets.length) ? onsets[k + 1] : totalSteps;
-    const durSteps = next - onset;
-    const units = isTriplet ? Math.max(1, durSteps) : durSteps * unitsPerStep;
-    const v = isTriplet ? { filled: true, stem: true, flags: 1, dot: false } : noteValue(units);
-    drawNote(root, xOf(onset), lineY, v, noteRx, noteRy, stemH);
+  // Build note events: each onset lasts until the next onset (or bar end)
+  const events = onsetTicks.map((startTick, k) => {
+    const next = (k + 1 < onsetTicks.length) ? onsetTicks[k + 1] : totalTicks;
+    const durTicks = next - startTick;
+    const value = isTriplet ? tripletValue(durTicks) : noteValue(durTicks);
+    const x = xOfTick(startTick);
+    return {
+      startTick, durTicks, value, x,
+      stemX: x + N.rx - 0.4,
+      beat: Math.floor(startTick / ticksPerBeat),
+    };
   });
 
-  // triplet bracket(s)
+  // Leading rest, if the first hit is not on the downbeat
+  if (onsetTicks[0] > 0) drawRestRun(root, 0, onsetTicks[0], xOfTick, isTriplet);
+
+  // Draw noteheads + stems
+  for (const e of events) {
+    drawHead(root, e.x, N.lineY, e.value.filled);
+    if (e.value.dot) root.appendChild(svg('circle', { cx: e.x + N.rx + 4, cy: N.lineY - 2, r: 1.7, fill: INK }));
+    if (e.value.stem) root.appendChild(svg('line', { x1: e.stemX, y1: N.lineY - 1.5, x2: e.stemX, y2: N.beamY, stroke: INK, 'stroke-width': 1.5 }));
+  }
+
+  // Beam groups: runs of consecutive flagged notes within the same beat
+  const groups = beamGroups(events);
+  for (const g of groups) {
+    if (g.length >= 2) drawBeamGroup(root, g);
+    else drawFlags(root, g[0].stemX, N.beamY, g[0].value.flags);
+  }
+
+  // Triplet brackets over any beat that contains notes
   if (isTriplet) {
-    for (let beat = 0; beat < r.beats; beat++) {
-      const startX = xOf(beat * 3) - 8;
-      const endX = xOf(beat * 3 + 2) + 8;
-      const y = lineY - stemH - 8;
-      root.appendChild(svg('line', { x1: startX, y1: y, x2: endX, y2: y, stroke: '#333', 'stroke-width': 1 }));
-      const tnum = svg('text', { x: (startX + endX) / 2, y: y - 2, 'font-size': 10, fill: '#333', 'text-anchor': 'middle', 'font-style': 'italic', 'font-family': 'serif' });
-      tnum.textContent = '3';
-      root.appendChild(tnum);
+    const beatsWithNotes = new Set(events.map(e => e.beat));
+    for (const beat of beatsWithNotes) {
+      const x1 = xOfTick(beat * 3) - 6;
+      const x2 = xOfTick(beat * 3 + 2) + 6;
+      const y = N.beamY - 9;
+      root.appendChild(svg('path', { d: `M ${x1} ${y + 4} V ${y} H ${x2} V ${y + 4}`, fill: 'none', stroke: INK, 'stroke-width': 1 }));
+      const tn = svg('text', { x: (x1 + x2) / 2, y: y - 1, 'font-size': 10, fill: INK, 'text-anchor': 'middle', 'font-style': 'italic', 'font-family': 'serif' });
+      tn.textContent = '3';
+      root.appendChild(tn);
     }
   }
 
-  drawBeatTicks(root, r, leftPad, cellW, lineY, H);
   return root;
 }
 
-function drawBeatTicks(root, r, leftPad, cellW, lineY, H) {
-  for (let beat = 0; beat < r.beats; beat++) {
-    const x = leftPad + beat * r.sub * cellW + cellW / 2;
-    const t = svg('text', { x, y: H - 4, 'font-size': 9, fill: '#999', 'text-anchor': 'middle', 'font-family': 'monospace' });
-    t.textContent = beat + 1;
-    root.appendChild(t);
+function tripletValue(steps) {
+  if (steps <= 1) return { filled: true, stem: true, flags: 1, dot: false };   // triplet eighth
+  if (steps === 2) return { filled: true, stem: true, flags: 0, dot: false };  // triplet quarter
+  return { filled: true, stem: true, flags: 0, dot: false };
+}
+
+// Group consecutive flagged (eighth-or-shorter) notes that share a beat.
+function beamGroups(events) {
+  const groups = [];
+  let cur = [];
+  for (const e of events) {
+    const flagged = e.value.flags >= 1;
+    if (flagged && cur.length && cur[cur.length - 1].beat === e.beat) {
+      cur.push(e);
+    } else {
+      if (cur.length) groups.push(cur);
+      cur = flagged ? [e] : [];
+      if (!flagged) groups.push([e]); // unbeamed note → its own (no-flag) "group"
+    }
+  }
+  if (cur.length) groups.push(cur);
+  // Drop single unbeamed (flags 0) groups — they need no beam/flag drawing
+  return groups.filter(g => g.length >= 2 || g[0].value.flags >= 1);
+}
+
+function drawBeamGroup(root, g) {
+  const N = NOTE;
+  const x1 = g[0].stemX, x2 = g[g.length - 1].stemX;
+  // primary beam
+  root.appendChild(svg('rect', { x: x1, y: N.beamY, width: x2 - x1, height: N.beamH, fill: INK }));
+  // secondary (16th) beams + partial stubs
+  const y2 = N.beamY + N.secGap;
+  for (let i = 0; i < g.length; i++) {
+    if (g[i].value.flags < 2) continue;
+    const leftSec = i > 0 && g[i - 1].value.flags >= 2;
+    const rightSec = i < g.length - 1 && g[i + 1].value.flags >= 2;
+    if (rightSec) {
+      root.appendChild(svg('rect', { x: g[i].stemX, y: y2, width: g[i + 1].stemX - g[i].stemX, height: N.beamH, fill: INK }));
+    } else if (!leftSec) {
+      // isolated 16th → partial stub (points right if first in group, else left)
+      const len = N.unitW * 0.6;
+      const sx = (i === 0) ? g[i].stemX : g[i].stemX - len;
+      root.appendChild(svg('rect', { x: sx, y: y2, width: len, height: N.beamH, fill: INK }));
+    }
   }
 }
 
-function drawNote(root, x, lineY, v, rx, ry, stemH) {
-  const head = svg('ellipse', {
-    cx: x, cy: lineY, rx, ry,
-    transform: `rotate(-20 ${x} ${lineY})`,
-    fill: v.filled ? '#111' : 'none',
-    stroke: '#111', 'stroke-width': v.filled ? 1 : 1.6,
-  });
-  root.appendChild(head);
+function drawHead(root, x, lineY, filled) {
+  root.appendChild(svg('ellipse', {
+    cx: x, cy: lineY, rx: NOTE.rx, ry: NOTE.ry,
+    transform: `rotate(-18 ${x} ${lineY})`,
+    fill: filled ? INK : '#fff',
+    stroke: INK, 'stroke-width': filled ? 1 : 1.7,
+  }));
+}
 
-  if (v.dot) {
-    root.appendChild(svg('circle', { cx: x + rx + 4, cy: lineY + 2, r: 1.6, fill: '#111' }));
+function drawFlags(root, stemX, topY, count) {
+  for (let f = 0; f < count; f++) {
+    const fy = topY + f * 7;
+    root.appendChild(svg('path', {
+      d: `M ${stemX} ${fy} q 9 3 7 13`,
+      fill: 'none', stroke: INK, 'stroke-width': 1.7, 'stroke-linecap': 'round',
+    }));
   }
+}
 
-  if (v.stem) {
-    const stemX = x + rx - 0.5;
-    const topY = lineY - stemH;
-    root.appendChild(svg('line', { x1: stemX, y1: lineY - 1, x2: stemX, y2: topY, stroke: '#111', 'stroke-width': 1.4 }));
-    for (let f = 0; f < v.flags; f++) {
-      const fy = topY + f * 7;
-      const path = svg('path', {
-        d: `M ${stemX} ${fy} q 9 4 7 14`,
-        fill: 'none', stroke: '#111', 'stroke-width': 1.6, 'stroke-linecap': 'round',
-      });
-      root.appendChild(path);
-    }
+// Draw a run of rests spanning [fromTick, toTick) using standard rest values.
+function drawRestRun(root, fromTick, toTick, xOfTick, isTriplet) {
+  let t = fromTick;
+  const values = isTriplet ? [3, 1] : [8, 4, 2, 1];
+  let guard = 0;
+  while (t < toTick && guard++ < 64) {
+    const remaining = toTick - t;
+    const v = values.find(val => val <= remaining) || 1;
+    drawRest(root, xOfTick(t) + (v > 1 ? NOTE.unitW * (v - 1) / 2 : 0), v);
+    t += v;
+  }
+}
+
+// Draw a single rest of the given tick-duration as a clean custom glyph.
+function drawRest(root, x, ticks) {
+  const N = NOTE, y = N.lineY;
+  if (ticks >= 8) { // half/whole: a small solid block hugging the line
+    const onTop = ticks < 16;
+    root.appendChild(svg('rect', { x: x - 7, y: onTop ? y - 6 : y, width: 14, height: 5, fill: INK }));
+    return;
+  }
+  if (ticks >= 4) { // quarter rest: a clean zig-zag
+    root.appendChild(svg('path', {
+      d: `M ${x - 4} ${y - 14} L ${x + 3} ${y - 7} L ${x - 3} ${y - 2} L ${x + 4} ${y + 5}`,
+      fill: 'none', stroke: INK, 'stroke-width': 2.4, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
+    }));
+    return;
+  }
+  // eighth (1 hook) / sixteenth (2 hooks) rest: slash with dotted hooks
+  const hooks = ticks >= 2 ? 1 : 2;
+  root.appendChild(svg('line', { x1: x - 4, y1: y + 4, x2: x + 4, y2: y - 12, stroke: INK, 'stroke-width': 1.6 }));
+  for (let h = 0; h < hooks; h++) {
+    const hy = y - 11 + h * 6;
+    root.appendChild(svg('circle', { cx: x - 2.5, cy: hy, r: 2.1, fill: INK }));
+    root.appendChild(svg('path', { d: `M ${x - 2.5} ${hy} q 4 0 5 4`, fill: 'none', stroke: INK, 'stroke-width': 1.4 }));
   }
 }
 
@@ -643,11 +732,11 @@ let statusTimer = null;
 function renderStatus() {
   const sec = currentSection();
   statusCurrent.textContent = sec
-    ? `▶ ${sec.name}${sec.measures !== '' && sec.measures != null ? ' · ' + sec.measures + ' bars' : ''}`
+    ? `> ${sec.name}${sec.measures !== '' && sec.measures != null ? '  -  ' + sec.measures + ' bars' : ''}`
     : '';
   const n = song.sections.length;
   const totalBars = song.sections.reduce((a, s) => a + (parseInt(s.measures, 10) || 0), 0);
-  statusCount.textContent = n ? `${n} section${n === 1 ? '' : 's'} · ${totalBars} bars` : '';
+  statusCount.textContent = n ? `${n} section${n === 1 ? '' : 's'}  -  ${totalBars} bars` : '';
   if (!statusTimer) statusMode.textContent = 'Ready';
 }
 

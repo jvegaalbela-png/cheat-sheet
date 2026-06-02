@@ -1,4 +1,4 @@
-# 🥁 Drummer's Cheat Sheet Builder
+# Drummer's Cheat Sheet Builder
 
 A fast, keyboard-driven webapp for banging out song structure cheat sheets in
 real time — listen to a track and capture its sections, lengths, notes, and
@@ -53,7 +53,7 @@ mode, `c` makes "Chorus 1", `r` opens the rhythm grid…
 
 ## Rhythm notation
 
-Press `r` (or the **𝄞 Rhythm** button) to add a rhythm editor to the bottom of a
+Press `r` (or the **Rhythm** button) to add a rhythm editor to the bottom of a
 section. It gives you:
 
 - A drummer-friendly **step grid** (1/8, 1/16, or triplet), grouped by beat with
